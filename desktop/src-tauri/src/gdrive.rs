@@ -195,7 +195,13 @@ pub async fn upload_video_resumable(
     let file_id = file_id.ok_or_else(|| "La subida terminó sin recibir ID de archivo.".to_string())?;
     make_anyone_reader(&client, access_token, &file_id).await?;
 
-    let share_url = format!("{SHARE_PLAYER_BASE}{file_id}");
+    let display_title = title.trim_end_matches(".mp4").trim();
+    let encoded_title: String = url::form_urlencoded::byte_serialize(display_title.as_bytes()).collect();
+    let share_url = if display_title.is_empty() {
+        format!("{SHARE_PLAYER_BASE}{file_id}")
+    } else {
+        format!("{SHARE_PLAYER_BASE}{file_id}?title={encoded_title}")
+    };
     let drive_view_url = format!("https://drive.google.com/file/d/{file_id}/view");
 
     Ok(UploadedVideo {

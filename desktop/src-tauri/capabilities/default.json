@@ -1,9 +1,16 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "Default capability for ClipDrive main window",
-  "windows": ["main"],
+  "description": "Default capability for ClipDrive main, camera bubble, and area selector windows",
+  "windows": ["main", "camera", "area"],
   "permissions": [
-    "core:default"
+    "core:default",
+    "core:event:default",
+    "core:window:allow-start-dragging",
+    "core:window:allow-show",
+    "core:window:allow-hide",
+    "core:window:allow-close",
+    "core:window:allow-set-focus",
+    "core:window:allow-set-always-on-top"
   ]
 }
