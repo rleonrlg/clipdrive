@@ -1,0 +1,22 @@
+[package]
+name = "clipdrive"
+version = "0.1.0"
+description = "Local Windows screen & audio recorder with unlimited recording time and Google Drive share links"
+authors = ["rleonrlg"]
+edition = "2021"
+
+[lib]
+name = "clipdrive_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+reqwest = { version = "0.12", features = ["json", "rustls-tls"], default-features = false }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "rt-multi-thread"] }
+chrono = { version = "0.4", features = ["serde"] }
+directories = "5"
