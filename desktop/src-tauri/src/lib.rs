@@ -1,6 +1,7 @@
 pub mod auth;
 pub mod gdrive;
 pub mod recorder;
+pub mod wasapi_loopback;
 
 use auth::AuthStatus;
 use recorder::{DeviceList, FfmpegStatus, RecorderState, RecordingOptions, RecordingResult};

@@ -27,6 +27,8 @@ url = "2"
 
 [target.'cfg(target_os = "windows")'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
+cpal = "0.15"
+hound = "3.5"
 
 [target.'cfg(not(target_os = "windows"))'.dependencies]
 keyring = "3"

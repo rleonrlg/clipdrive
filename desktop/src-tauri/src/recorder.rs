@@ -1,3 +1,4 @@
+use crate::wasapi_loopback::{self, LoopbackCapture};
 use chrono::Utc;
 use directories::ProjectDirs;
 use serde::{Deserialize, Serialize};
@@ -61,12 +62,16 @@ pub struct FfmpegStatus {
 pub struct DeviceList {
     pub audio_inputs: Vec<String>,
     pub loopback_candidates: Vec<String>,
+    pub system_outputs: Vec<String>,
+    pub default_system_output: Option<String>,
     pub video_inputs: Vec<String>,
 }
 
 #[derive(Default)]
 pub struct RecorderState {
     active_child: Option<Child>,
+    active_loopback: Option<LoopbackCapture>,
+    active_has_mic: bool,
     active_id: Option<String>,
     active_mkv: Option<PathBuf>,
     active_log: Option<PathBuf>,
@@ -225,13 +230,17 @@ fn is_loopback_name(name: &str) -> bool {
         || l.contains("what u hear")
 }
 
-/// Lists DirectShow audio & video devices using `ffmpeg -list_devices true -f dshow -i dummy`.
+/// Lists DirectShow audio/video input devices AND all real Windows WASAPI audio output devices.
 pub fn list_devices() -> Result<DeviceList, String> {
+    let outputs = wasapi_loopback::list_output_devices();
+
     #[cfg(not(target_os = "windows"))]
     {
         return Ok(DeviceList {
             audio_inputs: vec![],
             loopback_candidates: vec![],
+            system_outputs: outputs.names,
+            default_system_output: outputs.default_name,
             video_inputs: vec![],
         });
     }
@@ -297,6 +306,8 @@ pub fn list_devices() -> Result<DeviceList, String> {
         Ok(DeviceList {
             audio_inputs,
             loopback_candidates,
+            system_outputs: outputs.names,
+            default_system_output: outputs.default_name,
             video_inputs,
         })
     }
@@ -369,6 +380,7 @@ impl RecorderState {
             .arg("warning");
 
         let mut audio_inputs_count: u8 = 0;
+        let mut loopback_capture: Option<LoopbackCapture> = None;
 
         #[cfg(target_os = "windows")]
         {
@@ -478,27 +490,13 @@ impl RecorderState {
             }
 
             if options.system_audio_enabled {
-                // Uses DirectShow loopback device (Stereo Mix / Mezcla estéreo / VB-Cable / virtual-audio-capturer).
-                // A native WASAPI loopback sidecar WAV capture can be plugged in here in a future release.
-                if let Some(loopback) = options
-                    .system_audio_device
-                    .as_deref()
-                    .map(|s| s.trim())
-                    .filter(|s| !s.is_empty())
-                {
-                    let spec = if loopback.starts_with("audio=") {
-                        loopback.to_string()
-                    } else {
-                        format!("audio={loopback}")
-                    };
-                    cmd.args(["-f", "dshow", "-i", &spec]);
-                    audio_inputs_count += 1;
-                } else {
-                    return Err(
-                        "Audio del sistema activo pero no se encontró un dispositivo loopback (habilita 'Mezcla estéreo' o instala VB-Audio Virtual Cable)."
-                            .to_string(),
-                    );
-                }
+                // Native Windows WASAPI Loopback capture to synchronized sidecar WAV
+                let wav_path = dir.join(format!("clipdrive_{id}_sys.wav"));
+                let capture = wasapi_loopback::start_loopback_capture(
+                    options.system_audio_device.clone(),
+                    wav_path,
+                )?;
+                loopback_capture = Some(capture);
             }
         }
 
@@ -562,12 +560,18 @@ impl RecorderState {
         // Quick sanity check: did FFmpeg exit immediately due to bad device/window?
         std::thread::sleep(std::time::Duration::from_millis(350));
         if let Ok(Some(exit_status)) = child.try_wait() {
+            if let Some(cap) = loopback_capture.take() {
+                let (wav, _) = cap.stop();
+                let _ = std::fs::remove_file(wav);
+            }
             let detail = read_last_log_lines(&log_path)
                 .unwrap_or_else(|| format!("FFmpeg salió con código {exit_status}."));
             return Err(format!("Error iniciando captura: {detail}"));
         }
 
         self.active_child = Some(child);
+        self.active_loopback = loopback_capture;
+        self.active_has_mic = audio_inputs_count > 0;
         self.active_id = Some(id.clone());
         self.active_mkv = Some(mkv_path);
         self.active_log = Some(log_path);
@@ -582,6 +586,9 @@ impl RecorderState {
             .take()
             .ok_or_else(|| "No hay ninguna grabación activa.".to_string())?;
         let id = self.active_id.take().unwrap_or_default();
+        let has_mic = self.active_has_mic;
+        self.active_has_mic = false;
+        let loopback = self.active_loopback.take();
         let mkv_path = self
             .active_mkv
             .take()
@@ -599,16 +606,61 @@ impl RecorderState {
         }
         let _ = child.wait();
 
+        // Stop WASAPI loopback capture AFTER FFmpeg finishes writing the MKV
+        let sys_wav = loopback.map(|cap| cap.stop());
+        let valid_sys_wav = sys_wav.as_ref().and_then(|(p, samples)| {
+            if *samples > 0 && p.is_file() {
+                Some(p.as_path())
+            } else {
+                None
+            }
+        });
+
         let mp4_path = mkv_path.with_extension("mp4");
         let mut remux_cmd = Command::new(&ffmpeg);
         remux_cmd
             .args(["-y", "-hide_banner", "-loglevel", "error", "-i"])
-            .arg(&mkv_path)
-            .args(["-c", "copy", "-movflags", "+faststart"])
-            .arg(&mp4_path);
+            .arg(&mkv_path);
+
+        if let Some(wav) = valid_sys_wav {
+            remux_cmd.arg("-i").arg(wav);
+            if has_mic {
+                remux_cmd.args([
+                    "-filter_complex",
+                    "[0:a][1:a]amix=inputs=2:duration=longest:dropout_transition=0[aout]",
+                    "-map",
+                    "0:v",
+                    "-map",
+                    "[aout]",
+                ]);
+            } else {
+                remux_cmd.args(["-map", "0:v", "-map", "1:a"]);
+            }
+            remux_cmd.args([
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-b:a",
+                "160k",
+                "-ar",
+                "48000",
+                "-movflags",
+                "+faststart",
+            ]);
+        } else {
+            remux_cmd.args(["-c", "copy", "-movflags", "+faststart"]);
+        }
+
+        remux_cmd.arg(&mp4_path);
         apply_no_window(&mut remux_cmd);
 
         let remux_output = remux_cmd.output();
+
+        // Clean up temporary WASAPI WAV file after muxing
+        if let Some((wav_path, _)) = sys_wav {
+            let _ = std::fs::remove_file(wav_path);
+        }
         let (final_mp4, error_detail) = match remux_output {
             Ok(out) if out.status.success() => (Some(mp4_path.to_string_lossy().to_string()), None),
             Ok(out) => {

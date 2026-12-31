@@ -56,6 +56,8 @@ interface FfmpegStatus {
 interface DeviceList {
   audio_inputs: string[];
   loopback_candidates: string[];
+  system_outputs: string[];
+  default_system_output: string | null;
   video_inputs: string[];
 }
 
@@ -91,6 +93,8 @@ export default function App() {
   const [devices, setDevices] = useState<DeviceList>({
     audio_inputs: [],
     loopback_candidates: [],
+    system_outputs: [],
+    default_system_output: null,
     video_inputs: [],
   });
   const [windows, setWindows] = useState<string[]>([]);
@@ -123,19 +127,20 @@ export default function App() {
       setAuth(authStat);
 
       if (ff.found) {
-        const dev = await invoke<DeviceList>('list_devices').catch(() => ({
-          audio_inputs: [],
-          loopback_candidates: [],
-          video_inputs: [],
-        }));
+        const dev = await invoke<DeviceList>('list_devices').catch(
+          (): DeviceList => ({
+            audio_inputs: [],
+            loopback_candidates: [],
+            system_outputs: [],
+            default_system_output: null,
+            video_inputs: [],
+          })
+        );
         setDevices(dev);
         setSelectedMic((prev) => prev || dev.audio_inputs[0] || '');
         setSelectedLoopback((prev) => {
-          if (prev) return prev;
-          if (dev.loopback_candidates.length > 0) {
-            return dev.loopback_candidates[0];
-          }
-          return '';
+          if (prev && dev.system_outputs.includes(prev)) return prev;
+          return dev.default_system_output || dev.system_outputs[0] || '';
         });
         setSelectedVideo((prev) => prev || dev.video_inputs[0] || '');
       }
@@ -512,7 +517,7 @@ export default function App() {
 
         <div className="toggle-row">
           <span className="toggle-left">
-            <Volume2 size={15} /> Audio del sistema (Loopback)
+            <Volume2 size={15} /> Audio del sistema (WASAPI)
           </span>
           <button
             type="button"
@@ -523,32 +528,22 @@ export default function App() {
           />
         </div>
         {systemAudioEnabled && (
-          <>
-            <select
-              className="select compact"
-              value={selectedLoopback}
-              onChange={(e) => setSelectedLoopback(e.target.value)}
-              disabled={isRecording}
-            >
-              {devices.audio_inputs.length === 0 ? (
-                <option value="">Sin dispositivo loopback detectado</option>
-              ) : (
-                <>
-                  <option value="">Selecciona Mezcla estéreo / VB-Cable</option>
-                  {devices.audio_inputs.map((d) => (
-                    <option key={d} value={d}>
-                      {d}
-                    </option>
-                  ))}
-                </>
-              )}
-            </select>
-            {devices.loopback_candidates.length === 0 && (
-              <span className="hint-sm">
-                Tip: habilita &ldquo;Mezcla estéreo&rdquo; en Windows o instala VB-Audio Virtual Cable para capturar el audio del sistema.
-              </span>
+          <select
+            className="select compact"
+            value={selectedLoopback}
+            onChange={(e) => setSelectedLoopback(e.target.value)}
+            disabled={isRecording}
+          >
+            {devices.system_outputs.length === 0 ? (
+              <option value="">Salida predeterminada de Windows</option>
+            ) : (
+              devices.system_outputs.map((d) => (
+                <option key={d} value={d}>
+                  {d === devices.default_system_output ? `${d} (Predeterminada)` : d}
+                </option>
+              ))
             )}
-          </>
+          </select>
         )}
 
         <div className="toggle-row">
